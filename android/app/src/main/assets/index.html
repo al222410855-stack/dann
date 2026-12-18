@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>heartinf</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+    }
+    body {
+      padding: env(safe-area-inset-top, 8px) env(safe-area-inset-right, 6px) env(safe-area-inset-bottom, 8px) env(safe-area-inset-left, 6px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: #000000;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="term"></canvas>
+  <script>
+    "use strict";
+
+    const FPS = 60;
+    const BPM = 72;
+    const DURACION_TOTAL = 20.0;
+    const MENSAJE_FINAL = "con mucho amor, de parte de tu principe edu";
+
+    const MIN_COLUMNAS = 100;
+    const MIN_FILAS = 35;
+    const RAMPA = ".:-=+*#%@";
+
+    const COLOR_BLANCO = [255, 255, 255];
+    const COLOR_NARANJA = [255, 140, 40];
+    const COLOR_CONTORNO = [255, 175, 195];
+    const COLOR_INFINITO = [255, 236, 214];
+    const COLOR_HALO = [170, 40, 80];
+    const COLOR_BRASA = [200, 45, 25];
+    const COLOR_CHISPAS = [
+      [255, 255, 255],
+      [255, 200, 120],
+      [255, 140, 40],
+      [255, 120, 150],
+    ];
+    const COLOR_TEXTO = [235, 215, 225];
+    const COLOR_GRIS = [150, 130, 145];
+    const COLOR_MARCO = [150, 40, 80];
+
+    const GRADIENTE = [
+      [0.00, [70, 0, 16]],
+      [0.30, [160, 6, 36]],
+      [0.55, [230, 30, 40]],
+      [0.75, [255, 110, 40]],
+      [0.90, [255, 190, 120]],
+      [1.00, [255, 248, 240]],
+    ];
+
+    const ESCENAS = [
+      ["spark", 0.0, 2.5],
+      ["fill", 2.5, 9.0],
+      ["pulse", 9.0, 15.0],
+      ["finale", 15.0, DURACION_TOTAL],
+    ];
+    const DURACION_DESVANECIMIENTO = 0.8;
+    const TASA_CHISPAS = { spark: 12.0, fill: 28.0, pulse: 34.0, finale: 60.0 };
+    const MAX_CHISPAS = 180;
+
+    const PANEL = [
+      "contorno_corazon()   x=16 sin^3(t)   y=13cos(t)-5cos(2t)-2cos(3t)-cos(4t)",
+      "contorno_infinito()  x=a cos(t)/(1+sin^2(t))   y=a sin(t)cos(t)/(1+sin^2(t))",
+      "dibujar_relleno()    densidad . : - = + * # % @   rojo oscuro a naranja y blanco",
+      "emitir_anillo() y generar_chispas()   anillos por latido, chispas y brasas",
+    ];
+
+    function limitar(v, a = 0.0, b = 1.0) {
+      return v < a ? a : v > b ? b : v;
+    }
+
+    function suavizar(v) {
+      v = limitar(v);
+      return v * v * (3.0 - 2.0 * v);
+    }
+
+    function mezclar(a, b, k) {
+      return a + (b - a) * k;
+    }
+
+    function atenuar(color, f) {
+      f = limitar(f, 0.0, 1.0);
+      return [
+        Math.trunc(color[0] * f),
+        Math.trunc(color[1] * f),
+        Math.trunc(color[2] * f),
+      ];
+    }
+
+    function gradiente(b) {
+      b = limitar(b);
+      for (let i = 0; i < GRADIENTE.length - 1; i++) {
+        const [p0, c0] = GRADIENTE[i];
+        const [p1, c1] = GRADIENTE[i + 1];
+        if (b <= p1) {
+          const k = (b - p0) / (p1 - p0);
+          return [
+            Math.trunc(mezclar(c0[0], c1[0], k)),
+            Math.trunc(mezclar(c0[1], c1[1], k)),
+            Math.trunc(mezclar(c0[2], c1[2], k)),
+          ];
+        }
+      }
+      return GRADIENTE[GRADIENTE.length - 1][1];
+    }
+
+    function ruido(c, f) {
+      const v = Math.sin(c * 12.9898 + f * 78.233) * 43758.5453;
+      return v - Math.floor(v);
+    }
+
+    function latido(t) {
+      const periodo = 60.0 / BPM;
+      const fase = (t % periodo) / periodo;
+      return Math.min(
+        1.0,
+        Math.exp(-Math.pow(fase / 0.07, 2)) +
+          0.6 * Math.exp(-Math.pow((fase - 0.18) / 0.09, 2))
+      );
+    }
+
+    function escenaDe(t) {
+      for (const [nombre, inicio, fin] of ESCENAS) {
+        if (t >= inicio && t < fin) return nombre;
+      }
+      return ESCENAS[ESCENAS.length - 1][0];
+    }
+
+    function desvanecer(t) {
+      return 1.0 - suavizar((t - (DURACION_TOTAL - DURACION_DESVANECIMIENTO)) / DURACION_DESVANECIMIENTO);
+    }
+
+    function brilloFinal(t) {
+      return suavizar((t - 15.0) / 1.5);
+    }
+
+    function contornoCorazon(n = 240) {
+      const puntos = [];
+      for (let i = 0; i < n; i++) {
+        const t = (2.0 * Math.PI * i) / n;
+        const x = 16.0 * Math.pow(Math.sin(t), 3);
+        const y =
+          13.0 * Math.cos(t) -
+          5.0 * Math.cos(2 * t) -
+          2.0 * Math.cos(3 * t) -
+          Math.cos(4 * t);
+        puntos.push([x / 16.0, y / 16.0]);
+      }
+      return puntos;
+    }
+
+    function contornoInfinito(n = 300, a = 0.4, cy = -0.12) {
+      const puntos = [];
+      for (let i = 0; i < n; i++) {
+        const t = (2.0 * Math.PI * i) / n;
+        const d = 1.0 + Math.pow(Math.sin(t), 2);
+        puntos.push([(a * Math.cos(t)) / d, cy + (a * Math.sin(t) * Math.cos(t)) / d]);
+      }
+      return puntos;
+    }
+
+    function uniform(a, b) {
+      return a + Math.random() * (b - a);
+    }
+
+    function choice(arr) {
+      return arr[Math.floor(Math.random() * arr.length)];
+    }
+
+    class Geometria {
+      constructor(columnas, filas) {
+        this.columnas = columnas;
+        this.filas = filas;
+        this.arriba = 2;
+        this.abajo = filas - 9;
+        this.contorno = contornoCorazon();
+        this.infinito = contornoInfinito();
+
+        let ymin = Infinity;
+        let ymax = -Infinity;
+        let anchoUnidades = 0;
+        for (const p of this.contorno) {
+          if (p[1] < ymin) ymin = p[1];
+          if (p[1] > ymax) ymax = p[1];
+          const ax = Math.abs(p[0]);
+          if (ax > anchoUnidades) anchoUnidades = ax;
+        }
+        this.ymin = ymin;
+        this.ymax = ymax;
+        this.ycentro = (ymax + ymin) / 2.0;
+        this.anchoUnidades = anchoUnidades;
+
+        const altoFilas = (this.abajo - this.arriba + 1) * 0.9;
+        this.k = Math.min(
+          (2.0 * altoFilas) / (this.ymax - this.ymin),
+          (0.8 * columnas) / (2.0 * this.anchoUnidades)
+        );
+        this.cx = (columnas - 1) / 2.0;
+        this.cy = (this.arriba + this.abajo) / 2.0 + (this.ycentro * this.k) / 2.0;
+
+        this.dentro = Array.from({ length: filas }, () => new Uint8Array(columnas));
+        this.base = Array.from({ length: filas }, () => new Float32Array(columnas));
+        this.rango = Array.from({ length: filas }, () => new Float32Array(columnas));
+        this.radio = Array.from({ length: filas }, () => new Float32Array(columnas));
+        this._calcularInterior();
+      }
+
+      _calcularInterior() {
+        const n = this.contorno.length;
+        const altura = this.ymax - this.ymin;
+        for (let fila = this.arriba; fila <= this.abajo; fila++) {
+          const yv = ((this.cy - fila) * 2.0) / this.k;
+          const cortes = [];
+          for (let i = 0; i < n; i++) {
+            const [x1, y1] = this.contorno[i];
+            const [x2, y2] = this.contorno[(i + 1) % n];
+            if ((y1 <= yv && yv < y2) || (y2 <= yv && yv < y1)) {
+              cortes.push(x1 + ((yv - y1) * (x2 - x1)) / (y2 - y1));
+            }
+          }
+          cortes.sort((a, b) => a - b);
+          for (let j = 0; j + 1 < cortes.length; j += 2) {
+            const a = cortes[j];
+            const b = cortes[j + 1];
+            const izq = Math.max(0, Math.ceil(this.cx + a * this.k));
+            const der = Math.min(this.columnas - 1, Math.floor(this.cx + b * this.k));
+            for (let col = izq; col <= der; col++) {
+              const x = (col - this.cx) / this.k;
+              const alt = (yv - this.ymin) / altura;
+              this.dentro[fila][col] = 1;
+              const rad = Math.min(1.0, Math.hypot(x, yv - this.ycentro) / 1.05);
+              this.radio[fila][col] = rad;
+              this.rango[fila][col] = limitar(0.85 * alt + 0.15 * ruido(col, fila));
+              this.base[fila][col] =
+                0.16 +
+                0.5 * Math.pow(1.0 - rad, 1.2) +
+                0.22 * ruido(col, fila + 0.5) +
+                0.14 * alt;
+            }
+          }
+        }
+      }
+
+      celda(x, y, escala = 1.0) {
+        return [
+          this.cx + x * this.k * escala,
+          this.cy - (y * this.k * escala) / 2.0,
+        ];
+      }
+    }
+
+    class Lienzo {
+      constructor(columnas, filas, arriba, abajo) {
+        this.columnas = columnas;
+        this.filas = filas;
+        this.arriba = arriba;
+        this.abajo = abajo;
+        this.caracteres = Array.from({ length: filas }, () => new Array(columnas).fill(" "));
+        this.colores = Array.from({ length: filas }, () => new Array(columnas).fill(null));
+      }
+
+      limpiar() {
+        for (let f = 0; f < this.filas; f++) {
+          this.caracteres[f].fill(" ");
+          this.colores[f].fill(null);
+        }
+      }
+
+      poner(fila, columna, car, color) {
+        if (fila >= 0 && fila < this.filas && columna >= 0 && columna < this.columnas) {
+          this.caracteres[fila][columna] = car;
+          this.colores[fila][columna] = color;
+        }
+      }
+
+      ponerZona(fila, columna, car, color) {
+        if (fila >= this.arriba && fila <= this.abajo) {
+          this.poner(fila, columna, car, color);
+        }
+      }
+
+      texto(fila, columna, cadena, color) {
+        for (let i = 0; i < cadena.length; i++) {
+          this.poner(fila, columna + i, cadena[i], color);
+        }
+      }
+
+      contarZona() {
+        let total = 0;
+        for (let fila = this.arriba; fila <= this.abajo; fila++) {
+          const row = this.caracteres[fila];
+          for (let col = 0; col < this.columnas; col++) {
+            if (row[col] !== " ") total++;
+          }
+        }
+        return total;
+      }
+    }
+
+    class Animacion {
+      constructor(geo) {
+        this.geo = geo;
+        this.chispas = [];
+        this.anillos = [];
+        this.estelas = new Map();
+        this.ultimoLatido = -1;
+        this.ciclo = -1;
+        this.escena = ESCENAS[0][0];
+        this.pctCorazon = 0;
+        this.pctInfinito = 0;
+      }
+
+      reiniciar() {
+        this.estelas.clear();
+        this.anillos = [];
+        this.ultimoLatido = -1;
+      }
+
+      cuadro(lz, t, dt, ciclo) {
+        if (ciclo !== this.ciclo) {
+          this.ciclo = ciclo;
+          this.reiniciar();
+        }
+        const geo = this.geo;
+        const escena = escenaDe(t);
+        this.escena = escena;
+        const pulso = latido(t);
+        let escala = 1.0;
+        if (escena === "pulse" || escena === "finale") {
+          const latidoN = Math.floor(t / (60.0 / BPM));
+          if (latidoN !== this.ultimoLatido) {
+            this.ultimoLatido = latidoN;
+            this.anillos.push(0.0);
+          }
+          escala += (escena === "pulse" ? 0.035 : 0.025) * pulso;
+        }
+        const fund = desvanecer(t);
+        const brillo = brilloFinal(t);
+        const pContorno = suavizar((t - 2.5) / 1.8);
+        const pInfinito = suavizar((t - 4.0) / 1.6);
+        const pRelleno = suavizar((t - 5.0) / 3.9);
+
+        if (brillo > 0) {
+          const contornoMitad = geo.contorno.filter((_, i) => i % 2 === 0);
+          for (const factor of [1.07, 1.14]) {
+            this.dibujarPuntos(lz, contornoMitad, 1.0, escala * factor, ".", COLOR_HALO, fund * brillo);
+          }
+        }
+        const [revelados, total] = this.dibujarRelleno(lz, escala, pRelleno, brillo, pulso, fund);
+        this.pctCorazon = total ? Math.round((100.0 * revelados) / total) : 0;
+        this.dibujarPuntos(lz, geo.contorno, pContorno, escala, "*", COLOR_CONTORNO, fund);
+        const dibujados = this.dibujarPuntos(lz, geo.infinito, pInfinito, escala, "@", COLOR_INFINITO, fund);
+        this.pctInfinito = Math.round((100.0 * dibujados) / geo.infinito.length);
+
+        this.decaer(dt);
+        const cabezas = this.cabezas(t, pContorno, pInfinito);
+        for (const [col, fila, color] of cabezas) {
+          this.depositar(col, fila, color);
+        }
+        this.dibujarEstelas(lz, fund);
+        for (const [col, fila, color] of cabezas) {
+          lz.ponerZona(Math.round(fila), Math.round(col), "@", atenuar(color, fund));
+        }
+        this.emitirAnillo(lz, dt, fund);
+        this.generarChispas(lz, dt, fund, escena, escala);
+      }
+
+      dibujarRelleno(lz, escala, progreso, brillo, pulso, fund) {
+        const geo = this.geo;
+        const extra = 0.12 * brillo + 0.08 * pulso;
+        let revelados = 0;
+        let total = 0;
+        for (let fila = geo.arriba; fila <= geo.abajo; fila++) {
+          const fb = Math.round(geo.cy + (fila - geo.cy) / escala);
+          if (fb < geo.arriba || fb > geo.abajo) continue;
+          const dentroFila = geo.dentro[fb];
+          const rangoFila = geo.rango[fb];
+          const baseFila = geo.base[fb];
+          for (let col = 0; col < geo.columnas; col++) {
+            const cb = Math.round(geo.cx + (col - geo.cx) / escala);
+            if (cb < 0 || cb >= geo.columnas || !dentroFila[cb]) continue;
+            total++;
+            if (rangoFila[cb] > progreso) continue;
+            revelados++;
+            const b = Math.min(1.0, baseFila[cb] + extra);
+            const car = RAMPA[Math.min(RAMPA.length - 1, Math.trunc(b * RAMPA.length))];
+            lz.ponerZona(fila, col, car, atenuar(gradiente(b), fund));
+          }
+        }
+        return [revelados, total];
+      }
+
+      dibujarPuntos(lz, puntos, progreso, escala, car, color, fund) {
+        if (progreso <= 0.0) return 0;
+        const n = Math.min(puntos.length, Math.round(progreso * (puntos.length - 1)) + 1);
+        const c = atenuar(color, fund);
+        for (let i = 0; i < n; i++) {
+          const [x, y] = puntos[i];
+          const [col, fila] = this.geo.celda(x, y, escala);
+          lz.ponerZona(Math.round(fila), Math.round(col), car, c);
+        }
+        return n;
+      }
+
+      posicionesChispa(t) {
+        const geo = this.geo;
+        const p = Math.min(1.0, t / 2.5);
+        const filaMedia = (geo.arriba + geo.abajo) / 2.0;
+        const ancho = geo.columnas * 0.42;
+        const alto = (geo.abajo - geo.arriba) * 0.4;
+        const blanco = [
+          geo.cx + ancho * Math.cos(2 * Math.PI * p),
+          filaMedia + alto * Math.sin(4 * Math.PI * p),
+        ];
+        const naranja = [
+          geo.cx + ancho * 0.9 * Math.sin(3 * Math.PI * p + 1.0),
+          filaMedia + alto * Math.cos(2 * Math.PI * p),
+        ];
+        return [blanco, naranja];
+      }
+
+      cabezas(t, pContorno, pInfinito) {
+        const geo = this.geo;
+        const lista = [];
+        if (t < 2.5) {
+          const [blanco, naranja] = this.posicionesChispa(t);
+          lista.push([blanco[0], blanco[1], COLOR_BLANCO]);
+          lista.push([naranja[0], naranja[1], COLOR_NARANJA]);
+        } else if (t < 4.3) {
+          const idx = Math.round(pContorno * (geo.contorno.length - 1));
+          const objetivo = geo.celda(geo.contorno[idx][0], geo.contorno[idx][1]);
+          const inicio = this.posicionesChispa(2.5)[0];
+          const k = suavizar((t - 2.5) / 0.5);
+          lista.push([
+            mezclar(inicio[0], objetivo[0], k),
+            mezclar(inicio[1], objetivo[1], k),
+            COLOR_BLANCO,
+          ]);
+        }
+        if (t >= 4.0 && t < 5.6) {
+          const idx = Math.round(pInfinito * (geo.infinito.length - 1));
+          const [col, fila] = geo.celda(geo.infinito[idx][0], geo.infinito[idx][1]);
+          lista.push([col, fila, COLOR_NARANJA]);
+        }
+        return lista;
+      }
+
+      depositar(col, fila, color) {
+        const geo = this.geo;
+        const rf = Math.round(fila);
+        const rc = Math.round(col);
+        if (rf < geo.arriba || rf > geo.abajo || rc < 0 || rc >= geo.columnas) return;
+        const clave = `${rf},${rc}`;
+        const prev = this.estelas.get(clave);
+        const intensidad = prev ? prev[0] : 0.0;
+        this.estelas.set(clave, [Math.min(1.0, intensidad + 0.9), color, rf, rc]);
+      }
+
+      decaer(dt) {
+        const factor = Math.exp(-3.2 * dt);
+        for (const [clave, item] of this.estelas.entries()) {
+          item[0] *= factor;
+          if (item[0] <= 0.03) {
+            this.estelas.delete(clave);
+          }
+        }
+      }
+
+      dibujarEstelas(lz, fund) {
+        for (const [intensidad, color, fila, col] of this.estelas.values()) {
+          const car = RAMPA[Math.min(RAMPA.length - 1, Math.trunc(intensidad * RAMPA.length))];
+          lz.ponerZona(fila, col, car, atenuar(color, intensidad * fund));
+        }
+      }
+
+      emitirAnillo(lz, dt, fund) {
+        const vivos = [];
+        for (let edad of this.anillos) {
+          edad += dt;
+          if (edad >= 1.6) continue;
+          vivos.push(edad);
+          const radio = 0.15 + 0.9 * edad;
+          const intensidad = (1.0 - edad / 1.6) * fund;
+          const color = atenuar(COLOR_NARANJA, intensidad);
+          for (let i = 0; i < 96; i++) {
+            const ang = (2.0 * Math.PI * i) / 96;
+            const [col, fila] = this.geo.celda(radio * Math.cos(ang), radio * Math.sin(ang));
+            const car = i % 2 ? "-" : ".";
+            lz.ponerZona(Math.round(fila), Math.round(col), car, color);
+          }
+        }
+        this.anillos = vivos;
+      }
+
+      generarChispas(lz, dt, fund, escena, escala) {
+        const geo = this.geo;
+        const tasa = TASA_CHISPAS[escena] * dt;
+        const parteEntera = Math.trunc(tasa);
+        const cantidad = parteEntera + (Math.random() < tasa - parteEntera ? 1 : 0);
+        for (let i = 0; i < cantidad; i++) {
+          if (this.chispas.length >= MAX_CHISPAS) break;
+          let [x, y] = choice(geo.contorno);
+          if (Math.random() < 0.35) {
+            const f = uniform(0.45, 0.9);
+            x *= f;
+            y *= f;
+          }
+          const [col, fila] = geo.celda(x, y, escala);
+          const brasa = Math.random() < 0.4;
+          const vida = uniform(1.4, 3.2);
+          this.chispas.push({
+            col,
+            fila,
+            vx: uniform(-1.5, 1.5),
+            vy: brasa ? uniform(-4.0, -2.0) : uniform(-9.0, -4.0),
+            vida,
+            max: vida,
+            brasa,
+            color: choice(COLOR_CHISPAS),
+          });
+        }
+        const vivas = [];
+        for (const p of this.chispas) {
+          p.vida -= dt;
+          if (p.vida <= 0.0 || p.fila < geo.arriba) continue;
+          p.col += p.vx * dt;
+          p.fila += p.vy * dt;
+          const a = p.vida / p.max;
+          let car;
+          let color;
+          if (p.brasa) {
+            car = a < 0.5 ? "." : ":";
+            color = atenuar(COLOR_BRASA, a);
+          } else {
+            car = a > 0.6 ? "*" : a > 0.3 ? "+" : ".";
+            color = atenuar(p.color, Math.pow(a, 0.6));
+          }
+          lz.ponerZona(Math.round(p.fila), Math.round(p.col), car, atenuar(color, fund));
+          vivas.push(p);
+        }
+        this.chispas = vivas;
+      }
+    }
+
+    function dibujarInterfaz(lz, geo, transcurrido, fps, anim, t, glifos) {
+      const columnas = lz.columnas;
+      const filas = lz.filas;
+      lz.texto(0, 2, "python heartinf.py", COLOR_TEXTO);
+      lz.texto(1, 2, `running - ${fps} fps`, COLOR_GRIS);
+      const totalSeg = Math.trunc(transcurrido);
+      const minutos = Math.trunc(totalSeg / 60);
+      const segundos = totalSeg % 60;
+      const reloj = `${String(minutos).padStart(2, "0")}:${String(segundos).padStart(2, "0")}`;
+      lz.texto(0, columnas - reloj.length - 2, reloj, COLOR_NARANJA);
+
+      const izq = 2;
+      const der = columnas - 3;
+      const arriba = filas - 8;
+      const abajo = filas - 3;
+      const marco = "+" + "-".repeat(der - izq - 1) + "+";
+      lz.texto(arriba, izq, marco, COLOR_MARCO);
+      lz.texto(abajo, izq, marco, COLOR_MARCO);
+      for (let fila = arriba + 1; fila < abajo; fila++) {
+        lz.poner(fila, izq, "|", COLOR_MARCO);
+        lz.poner(fila, der, "|", COLOR_MARCO);
+      }
+      for (let i = 0; i < PANEL.length; i++) {
+        lz.texto(arriba + 1 + i, izq + 2, PANEL[i].slice(0, der - izq - 4), COLOR_CONTORNO);
+      }
+
+      const metricas =
+        `heart ${anim.pctCorazon}%  infinity ${anim.pctInfinito}%  sparks ${anim.chispas.length}  ` +
+        `glyphs ${glifos.toLocaleString("en-US")}  bpm ${BPM}  scene ${anim.escena}`;
+      lz.texto(filas - 1, izq, metricas.slice(0, columnas - izq - 1), COLOR_TEXTO);
+
+      if (MENSAJE_FINAL && t >= 15.5) {
+        const alfa = suavizar((t - 15.5) / 1.0) * desvanecer(t);
+        const fila = Math.min(geo.abajo, Math.round(geo.cy - (geo.ymin * geo.k) / 2.0) + 1);
+        const col = Math.max(0, Math.floor((columnas - MENSAJE_FINAL.length) / 2));
+        lz.texto(fila, col, MENSAJE_FINAL, atenuar(COLOR_TEXTO, alfa));
+      }
+    }
+
+    const canvas = document.getElementById("term");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const FONT_FAMILY = "'JetBrains Mono', 'Cascadia Mono', 'Roboto Mono', 'Courier New', monospace";
+
+    let anchoCss = 0;
+    let altoCss = 0;
+    let dpr = 1;
+    let cellW = 0;
+    let cellH = 0;
+    let fontSize = 10;
+    let geo = null;
+    let lz = null;
+    let anim = null;
+
+    function recalcularPantalla() {
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(100, rect.width);
+      const h = Math.max(100, rect.height);
+      dpr = Math.min(window.devicePixelRatio || 1, 3);
+      anchoCss = w;
+      altoCss = h;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+
+      const maxCellW = Math.min(w / MIN_COLUMNAS, h / (MIN_FILAS * 2.0));
+      const columnas = Math.max(MIN_COLUMNAS, Math.floor(w / maxCellW));
+      cellW = w / columnas;
+      cellH = cellW * 2.0;
+      const filas = Math.max(MIN_FILAS, Math.floor(h / cellH));
+
+      // Ajustar fontSize para que el ancho del glifo monoespaciado coincida con cellW
+      ctx.font = `100px ${FONT_FAMILY}`;
+      const mWidth = ctx.measureText("M").width || 60;
+      fontSize = Math.min(cellH * 0.88, (cellW * 100) / mWidth * 1.02);
+
+      if (!geo || geo.columnas !== columnas || geo.filas !== filas) {
+        geo = new Geometria(columnas, filas);
+        lz = new Lienzo(columnas, filas, geo.arriba, geo.abajo);
+        anim = new Animacion(geo);
+      }
+    }
+
+    function renderizarLienzo() {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, anchoCss, altoCss);
+
+      const offsetX = (anchoCss - lz.columnas * cellW) * 0.5;
+      const offsetY = (altoCss - lz.filas * cellH) * 0.5;
+
+      ctx.font = `${fontSize.toFixed(2)}px ${FONT_FAMILY}`;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "center";
+
+      let colorActual = "";
+      for (let f = 0; f < lz.filas; f++) {
+        const filaCar = lz.caracteres[f];
+        const filaCol = lz.colores[f];
+        const py = offsetY + (f + 0.5) * cellH;
+        for (let c = 0; c < lz.columnas; c++) {
+          const car = filaCar[c];
+          if (car === " ") continue;
+          const col = filaCol[c] || COLOR_BLANCO;
+          const css = `rgb(${col[0]},${col[1]},${col[2]})`;
+          if (css !== colorActual) {
+            ctx.fillStyle = css;
+            colorActual = css;
+          }
+          ctx.fillText(car, offsetX + (c + 0.5) * cellW, py);
+        }
+      }
+    }
+
+    window.addEventListener("resize", recalcularPantalla);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", recalcularPantalla);
+    }
+
+    recalcularPantalla();
+
+    const inicio = performance.now();
+    let anterior = inicio;
+    let ventana = inicio;
+    let cuadros = 0;
+    let fpsMedido = FPS;
+
+    function frame(ahora) {
+      const transcurrido = (ahora - inicio) / 1000.0;
+      const t = transcurrido % DURACION_TOTAL;
+      const ciclo = Math.trunc(transcurrido / DURACION_TOTAL);
+      const dt = Math.min(0.1, Math.max(0.0, (ahora - anterior) / 1000.0));
+      anterior = ahora;
+
+      lz.limpiar();
+      anim.cuadro(lz, t, dt, ciclo);
+      const glifos = lz.contarZona();
+      dibujarInterfaz(lz, geo, transcurrido, fpsMedido, anim, t, glifos);
+      renderizarLienzo();
+
+      cuadros++;
+      if (ahora - ventana >= 1000.0) {
+        fpsMedido = cuadros;
+        cuadros = 0;
+        ventana = ahora;
+      }
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
